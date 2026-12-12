@@ -44,6 +44,8 @@ describe('storage integration', () => {
     const cleared = await writeSavedGroup('1', []);
     expect(cleared).toBe(true);
     expect(await readSavedGroups()).toEqual({});
+    expect(await writeSavedGroup('1', [])).toBe(true);
+    expect(await readSavedGroupsIndex()).toEqual([]);
   });
 
   it('writes and reads multiple groups', async () => {
@@ -71,20 +73,21 @@ describe('storage integration', () => {
     const mock = createMockChrome({
       initialStorage: {
         [STORAGE_KEYS.savedTabsIndex]: ['one'],
-        'savedTabs:one': [makeTab('1')],
+        'savedTabs:': [makeTab('invalid-key')],
+        'savedTabs:one': [null, makeTab('1'), { url: '' }],
         'savedTabs:two': [makeTab('2')],
       },
     });
     setMockChrome(mock.chrome);
 
     expect((await readSavedGroupsIndex()).sort()).toEqual(['one', 'two']);
-    expect(Object.keys(await readSavedGroups()).sort()).toEqual(['one', 'two']);
+    expect(await readSavedGroups()).toEqual({ one: [makeTab('1')], two: [makeTab('2')] });
   });
 
   it('falls back to the compatibility index when key enumeration is unavailable', async () => {
     const mock = createMockChrome({
       initialStorage: {
-        [STORAGE_KEYS.savedTabsIndex]: ['legacy'],
+        [STORAGE_KEYS.savedTabsIndex]: ['legacy', '', null, 'legacy', 'stale'],
         'savedTabs:legacy': [makeTab('legacy')],
       },
     });
@@ -92,8 +95,11 @@ describe('storage integration', () => {
     const storageArea: { getKeys?: () => Promise<string[]> } = mock.chrome.storage.local;
     delete storageArea.getKeys;
 
-    expect(await readSavedGroupsIndex()).toEqual(['legacy']);
+    expect(await readSavedGroupsIndex()).toEqual(['legacy', 'stale']);
     expect(Object.keys(await readSavedGroups())).toEqual(['legacy']);
+
+    await mock.chrome.storage.local.remove(STORAGE_KEYS.savedTabsIndex);
+    expect(await readSavedGroupsIndex()).toEqual([]);
   });
 
   it('keeps concurrent group adds discoverable even if the index mirror loses one add', async () => {
@@ -195,16 +201,24 @@ describe('storage integration', () => {
         [STORAGE_KEYS.savedTabsIndex]: ['legacy', 'unpinned'],
         'savedTabs:legacy': [makeTab('legacy')],
         'savedTabs:unpinned': [makeTab('unpinned')],
+        'savedTabs:compact': [makeTab('compact')],
+        'savedTabs:invalid': [makeTab('invalid')],
         [STORAGE_KEYS.savedTabGroupMetadata]: {
           legacy: { pinned: true },
           unpinned: { pinned: true },
+          invalid: 'bad',
+          '': { pinned: true },
         },
         [savedGroupMetadataStorageKey('unpinned')]: { pinned: false },
+        [savedGroupMetadataStorageKey('compact')]: true,
+        [savedGroupMetadataStorageKey('invalid')]: { pinned: 'bad' },
       },
     });
     setMockChrome(mock.chrome);
 
-    expect(await readSavedGroupMetadata()).toEqual({ legacy: { pinned: true } });
+    expect(await readSavedGroupMetadata()).toEqual({ legacy: { pinned: true }, compact: { pinned: true } });
+    await mock.chrome.storage.local.set({ [savedGroupMetadataStorageKey('legacy')]: false });
+    expect(await readSavedGroupMetadata()).toEqual({ compact: { pinned: true } });
   });
 
   it('returns empty group metadata when metadata reads fail', async () => {
@@ -252,6 +266,9 @@ describe('storage integration', () => {
   it('reads and writes settings with defaults', async () => {
     const settings = await readSettings();
     expect(settings).toEqual(DEFAULT_SETTINGS);
+
+    await currentMock.chrome.storage.local.set({ [STORAGE_KEYS.settings]: { excludePinned: 'invalid' } });
+    expect(await readSettings()).toEqual(DEFAULT_SETTINGS);
 
     const saved = await writeSettings({
       excludePinned: false,

@@ -24,22 +24,24 @@ function mountSettingsDom(): void {
     <input id="themeOs" type="radio" name="theme" value="os" />
     <input id="themeLight" type="radio" name="theme" value="light" />
     <input id="themeDark" type="radio" name="theme" value="dark" />
-    <button id="openDriveAuth" type="button">Connect to Google Drive</button>
-    <button id="backupNow" type="button">Backup now</button>
-    <button id="openDriveRestore" type="button">Restore from backup</button>
-    <input id="driveRetentionCount" type="number" />
-    <dialog id="driveRestoreDialog">
-      <button id="closeDriveRestore" type="button">Close</button>
-      <table><tbody id="driveBackupList"></tbody></table>
-      <select id="driveRestorePageSize">
-        <option value="5" selected>5</option>
-        <option value="10">10</option>
-        <option value="15">15</option>
-        <option value="20">20</option>
-      </select>
-      <button id="previousDriveBackupsPage" type="button">Previous</button>
-      <button id="nextDriveBackupsPage" type="button">Next</button>
-    </dialog>
+    <section class="drive-backup">
+      <button id="openDriveAuth" type="button">Connect to Google Drive</button>
+      <button id="backupNow" type="button">Backup now</button>
+      <button id="openDriveRestore" type="button">Restore from backup</button>
+      <input id="driveRetentionCount" type="number" />
+      <dialog id="driveRestoreDialog">
+        <button id="closeDriveRestore" type="button">Close</button>
+        <table><tbody id="driveBackupList"></tbody></table>
+        <select id="driveRestorePageSize">
+          <option value="5" selected>5</option>
+          <option value="10">10</option>
+          <option value="15">15</option>
+          <option value="20">20</option>
+        </select>
+        <button id="previousDriveBackupsPage" type="button">Previous</button>
+        <button id="nextDriveBackupsPage" type="button">Next</button>
+      </dialog>
+    </section>
     <div id="snackbar" class="snackbar"></div>
   `;
 }
@@ -491,14 +493,19 @@ describe('drive backup integration', () => {
     expect(backupNow.disabled).toBe(false);
     expect(openRestore.disabled).toBe(false);
     expect(openAuth.textContent).toContain('Connected to Google Drive');
+    const section = document.querySelector<HTMLElement>('.drive-backup');
+    expect(section?.dataset.connected).toBe('true');
 
     openRestore.click();
+    expect(section?.getAttribute('aria-busy')).toBe('true');
     await waitForCondition(() => backupTable.textContent?.includes('2 KB') ?? false);
     expect(restoreDialog.open).toBe(true);
 
     openAuth.click();
     await waitForCondition(() => (driveStatus.textContent ?? '').includes('Disconnected from Google Drive.'));
     expect(removeCachedAuthToken).toHaveBeenCalledOnce();
+    expect(section?.dataset.connected).toBe('false');
+    expect(section?.getAttribute('aria-busy')).toBe('false');
     expect(backupNow.disabled).toBe(true);
     expect(openRestore.disabled).toBe(true);
     expect(openAuth.textContent).toContain('Connect to Google Drive');
@@ -916,7 +923,7 @@ describe('drive backup integration', () => {
         );
       }
       if (method === 'DELETE' && url.includes('/drive/v3/files/f1')) {
-        return new Response('', { status: 204 });
+        return new Response(null, { status: 204 });
       }
       return new Response('', { status: 200 });
     });
@@ -960,6 +967,8 @@ describe('drive backup integration', () => {
       return url.includes('/drive/v3/files/f1') && (init?.method ?? 'GET') === 'DELETE';
     });
     expect(deleteCalls).toHaveLength(1);
+    await waitForCondition(() => backupTable.querySelectorAll('button[data-action="delete-backup"]').length === 1);
+    expect(backupTable.querySelector('button[data-file-id="f2"]')).not.toBeNull();
 
     const downloadCalls = fetchMock.mock.calls.filter((call) => String(call[0]).includes('alt=media'));
     expect(downloadCalls).toHaveLength(0);
@@ -1105,7 +1114,7 @@ describe('drive backup integration', () => {
     expect(backupTable.querySelectorAll('button[data-action="restore-backup"]').length).toBe(1);
   });
 
-  it('keeps next enabled when additional backup pages remain', async () => {
+  it('navigates back as each last-page backup is deleted', async () => {
     const mock = createMockChrome({
       initialStorage: {
         [STORAGE_KEYS.settings]: {
@@ -1124,43 +1133,24 @@ describe('drive backup integration', () => {
       callback('token-1');
     };
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string | URL) => {
-        const url = String(input);
-        if (url.includes('/drive/v3/files?') && url.includes('mimeType')) {
-          return new Response(JSON.stringify({ files: [{ id: 'folder-1' }] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/drive/v3/files?') && url.includes('pageToken=token-2')) {
-          return new Response(
-            JSON.stringify({
-              files: [{ id: 'f2', name: 'backup-second-g1.json', createdTime: '2024-01-02T00:00:00.000Z', size: '20' }],
-              nextPageToken: 'token-3',
-            }),
-            {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            },
-          );
-        }
-        if (url.includes('/drive/v3/files?')) {
-          return new Response(
-            JSON.stringify({
-              files: [{ id: 'f1', name: 'backup-first-g1.json', createdTime: '2024-01-01T00:00:00.000Z', size: '10' }],
-              nextPageToken: 'token-2',
-            }),
-            {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            },
-          );
-        }
-        return new Response('', { status: 200 });
-      }),
-    );
+    const files = [{ id: 'f1' }, { id: 'f2' }, { id: 'f3' }];
+    vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(input);
+      if (init?.method === 'DELETE') {
+        const index = files.findIndex((file) => url.pathname.endsWith(`/${file.id}`));
+        if (index < 0) return new Response(null, { status: 404 });
+        files.splice(index, 1);
+        return new Response(null, { status: 204 });
+      }
+      if (url.searchParams.get('q')?.includes('mimeType')) {
+        return Response.json({ files: [{ id: 'folder-1' }] });
+      }
+      const index = Number(url.searchParams.get('pageToken') ?? 0);
+      return Response.json({
+        files: files.slice(index, index + 1),
+        nextPageToken: index + 1 < files.length ? String(index + 1) : null,
+      });
+    });
 
     mountSettingsDom();
     await initSettingsPage(document);
@@ -1179,6 +1169,26 @@ describe('drive backup integration', () => {
     await waitForCondition(() => (driveStatus.textContent ?? '').includes('Showing 1 backup on this page.'));
     expect(previousPage.disabled).toBe(false);
     expect(nextPage.disabled).toBe(false);
+    nextPage.click();
+    const deleteAction = (id: string) =>
+      document.querySelector<HTMLButtonElement>(`button[data-action="delete-backup"][data-file-id="${id}"]`);
+    await waitForCondition(() => deleteAction('f3')?.disabled === false);
+    expect(nextPage.disabled).toBe(true);
+    expect(document.querySelector('#driveBackupList')?.textContent).toContain('0 B');
+
+    deleteAction('f3')?.click();
+    await waitForCondition(() => deleteAction('f2')?.disabled === false);
+    expect(previousPage.disabled).toBe(false);
+    expect(nextPage.disabled).toBe(true);
+
+    deleteAction('f2')?.click();
+    await waitForCondition(() => deleteAction('f1')?.disabled === false);
+    expect(previousPage.disabled).toBe(true);
+    expect(nextPage.disabled).toBe(true);
+
+    deleteAction('f1')?.click();
+    await waitForCondition(() => document.querySelector('#driveBackupList')?.textContent === 'No backups found yet.');
+    expect(files).toEqual([]);
   });
 
   it('shows next-page failure status when a backup page request fails', async () => {

@@ -395,7 +395,7 @@ describe('list page actions', () => {
     expect(status?.textContent).toContain('Invalid JSON');
   });
 
-  it('covers restore-group, import file, and no-op OneTab', async () => {
+  it('restores only the file import after a no-op OneTab import', async () => {
     await setupListPage({
       '1': [{ id: 'a', url: 'https://example.com', title: 'Example', savedAt: 1 }],
     });
@@ -421,7 +421,7 @@ describe('list page actions', () => {
     }
     fileButton?.click();
     fileInput?.dispatchEvent(new Event('change'));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(document.querySelectorAll('.group-card')).toHaveLength(2));
 
     if (jsonArea) {
       jsonArea.value = 'not-a-url';
@@ -433,12 +433,13 @@ describe('list page actions', () => {
     const status = document.querySelector<HTMLDivElement>('#snackbar');
     expect(status?.textContent).toContain('OneTab import: no valid links found.');
 
-    const restoreGroup = document.querySelector<HTMLButtonElement>('button[data-action="restore-group"]');
+    const restoreGroup = document.querySelector<HTMLButtonElement>(
+      '.group-card:not([data-group-key="1"]) button[data-action="restore-group"]',
+    );
     restoreGroup?.click();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => expect(document.querySelectorAll('.group-card')).toHaveLength(1));
     expect(status?.textContent).toContain('Restored all');
-    const remainingGroups = document.querySelectorAll('.group-card');
-    expect(remainingGroups.length).toBe(0);
+    expect(document.querySelector<HTMLElement>('.group-card')?.dataset.groupKey).toBe('1');
   });
 
   it('restores a large group (20+ tabs) from the UI in one action', async () => {
